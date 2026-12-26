@@ -1,0 +1,143 @@
+# Compilation de l'app Santé sur un Mac GitHub, sans signature Apple,
+# puis signature ad-hoc AVEC les entitlements (HealthKit + App Group)
+# pour qu'AltStore provisionne les bonnes capabilities à l'installation.
+# Le dépôt GitHub contient le CONTENU du dossier Sante/ (ce fichier est
+# donc à .github/workflows/build-ipa.yml à la racine du dépôt).
+
+name: Build IPA
+
+"on":
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Compiler Sante.ipa (non signé Apple, ad-hoc avec entitlements)
+    runs-on: macos-15
+    timeout-minutes: 30
+
+    steps:
+      - name: Récupérer le code
+        uses: actions/checkout@v4
+
+      - name: Choisir Xcode et vérifier le projet
+        run: |
+          set -euo pipefail
+          ls -d /Applications/Xcode*.app
+          sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+          xcodebuild -version
+          echo "--- Schemes du projet ---"
+          xcodebuild -list -project Sante.xcodeproj
+
+      - name: Compiler (Release, iphoneos, sans signature Apple)
+        run: |
+          set -uo pipefail
+          mkdir -p build
+          xcodebuild \
+            -project Sante.xcodeproj \
+            -scheme Sante \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            build 2>&1 | tee build/build.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            echo ""
+            echo "=================================================="
+            echo "ÉCHEC DE COMPILATION (code $status)"
+            echo "Lignes d'erreur relevées dans le log :"
+            echo "=================================================="
+            grep -E "error:|BUILD FAILED" build/build.log | head -50 || true
+            echo ""
+            echo "--- 40 dernières lignes du log ---"
+            tail -40 build/build.log || true
+            echo ""
+            echo "Copie ces lignes d'erreur et renvoie-les pour correction."
+            exit "$status"
+          fi
+          echo "Compilation réussie."
+
+      - name: Signer en ad-hoc avec les entitlements (widget puis app)
+        run: |
+          set -euo pipefail
+          APP="build/DerivedData/Build/Products/Release-iphoneos/Sante.app"
+          APPEX="$APP/PlugIns/SanteWidget.appex"
+          if [ ! -d "$APP" ]; then
+            echo "ERREUR : $APP introuvable après compilation."
+            find build/DerivedData/Build/Products -maxdepth 3 -name '*.app' || true
+            exit 1
+          fi
+          # Le widget d'abord (signature imbriquée), avec SES entitlements.
+          if [ -d "$APPEX" ]; then
+            echo "Signature ad-hoc du widget avec SanteWidget/SanteWidget.entitlements"
+            codesign --force --sign - \
+              --entitlements SanteWidget/SanteWidget.entitlements \
+              "$APPEX"
+          else
+            echo "Pas d'extension widget dans le .app (PlugIns/SanteWidget.appex absent), on continue sans."
+          fi
+          # Puis l'app, avec SES entitlements (HealthKit + App Group).
+          # Pas de --deep : il écraserait les entitlements du widget.
+          echo "Signature ad-hoc de l'app avec Sante/Sante.entitlements"
+          codesign --force --sign - \
+            --entitlements Sante/Sante.entitlements \
+            "$APP"
+
+      - name: Vérifier les entitlements signés
+        run: |
+          set -euo pipefail
+          APP="build/DerivedData/Build/Products/Release-iphoneos/Sante.app"
+          APPEX="$APP/PlugIns/SanteWidget.appex"
+          echo "--- Entitlements de l'app ---"
+          codesign -d --entitlements :- "$APP" | tee build/entitlements-app.txt
+          if ! grep -q "com.apple.developer.healthkit" build/entitlements-app.txt; then
+            echo "ERREUR : l'entitlement HealthKit est absent de l'app signée."
+            exit 1
+          fi
+          if [ -d "$APPEX" ]; then
+            echo "--- Entitlements du widget ---"
+            codesign -d --entitlements :- "$APPEX"
+          fi
+          codesign --verify --verbose=2 "$APP"
+          echo "Vérification OK : HealthKit présent dans la signature ad-hoc."
+
+      - name: Emballer le .ipa
+        run: |
+          set -euo pipefail
+          APP="build/DerivedData/Build/Products/Release-iphoneos/Sante.app"
+          rm -rf Payload Sante-unsigned.ipa
+          mkdir Payload
+          cp -R "$APP" Payload/
+          ditto -c -k --sequesterRsrc --keepParent Payload Sante-unsigned.ipa
+          ls -lh Sante-unsigned.ipa
+          shasum -a 256 Sante-unsigned.ipa
+
+      - name: Publier l'artefact Sante-unsigned.ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: Sante-unsigned-ipa
+          path: Sante-unsigned.ipa
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Publier le log de compilation (en cas d'échec)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build/build.log
+          retention-days: 14
+          if-no-files-found: ignore
