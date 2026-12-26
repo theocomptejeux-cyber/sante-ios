@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSHealthShareUsageDescription</key>
+	<string>Santé lit ton sommeil et ton cœur (fréquence cardiaque, FC au repos, variabilité, SpO2, respiration) pour calculer tes scores de sommeil, récupération, énergie et stress estimé. Tes données restent sur ton iPhone.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>healthkit</string>
+	</array>
+	<key>UILaunchStoryboardName</key>
+	<string></string>
+</dict>
+</plist>
